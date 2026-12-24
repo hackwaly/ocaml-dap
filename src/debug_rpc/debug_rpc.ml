@@ -91,7 +91,7 @@ let rec exec_command : type arg res. t -> (module COMMAND with type Arguments.t 
         wait_response rpc req_seq
       with Lwt.Canceled -> (
         let%lwt () = exec_command rpc (module Cancel_command) Cancel_command.Arguments.(
-          make ~request_id:(Some req_seq) ()
+          make ~request_id:req_seq ()
         ) in
         Lwt.fail Lwt.Canceled
       )
@@ -108,11 +108,11 @@ class c_progress rpc request_id title =
 
     method start () =
       let progress_id = next_seq rpc |> string_of_int in
-      send_event rpc (module Progress_start_event) (Progress_start_event.Payload.make ~progress_id ~title ~request_id ())
+      send_event rpc (module Progress_start_event) (Progress_start_event.Payload.make ~progress_id ~title ?request_id ())
 
     method update current total =
       let percent = (Float.of_int current) /. (Float.of_int total) in
-      send_event rpc (module Progress_update_event) (Progress_update_event.Payload.make ~progress_id ~percentage:(Some percent) ())
+      send_event rpc (module Progress_update_event) (Progress_update_event.Payload.make ~progress_id ~percentage:percent ())
 
     method finish () =
       send_event rpc (module Progress_end_event) (Progress_end_event.Payload.make ~progress_id ())
@@ -147,12 +147,12 @@ let set_progressive_command_handler : type arg res. t -> (module COMMAND with ty
             ~request_seq:req.seq
             ~success:false
             ~command:The_command.type_
-            ~message:(Some (
+            ~message:(
               match exn with
               | Lwt.Canceled -> Response.Message.Cancelled
               | _ -> Response.Message.Custom (Printexc.to_string exn)
-            ))
-            ~body:(Error_response.Body.make ~error:message ())
+            )
+            ~body:(Error_response.Body.make ?error:message ())
             ()
           in
           send_message rpc (res |> Error_response.to_yojson)
