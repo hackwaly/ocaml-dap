@@ -202,7 +202,9 @@ let start rpc =
           (fun key value -> key, value)
           (take_till is_colon <* colon)
           (take_till is_eol <* eol) in
-      (many1 header_field <* eol) >>= fun headers ->
+      (* The header fields end with an empty line, tried before each field so
+         that it is never parsed as the start of a field ending in the body *)
+      many_till header_field eol >>= fun headers ->
       let content_length = int_of_string (List.assoc "Content-Length" headers) in
       take content_length
   end in
