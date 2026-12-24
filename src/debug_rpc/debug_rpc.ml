@@ -16,6 +16,8 @@ type t = {
 
 exception Error_with_message of Message.t
 
+exception Request_failed of Response.Message.t option * Message.t option
+
 type progress = <
   start : unit -> unit Lwt.t;
   update : int -> int -> unit Lwt.t;
@@ -90,14 +92,25 @@ let rec exec_command : type arg res. t -> (module COMMAND with type Arguments.t 
       try%lwt
         wait_response rpc req_seq
       with Lwt.Canceled -> (
-        let%lwt () = exec_command rpc (module Cancel_command) Cancel_command.Arguments.(
-          make ~request_id:(Some req_seq) ()
-        ) in
+        let%lwt () =
+          (* Cancelled even if the opposite side could not cancel it, e.g.
+             because it was already handled *)
+          try%lwt exec_command rpc (module Cancel_command) Cancel_command.Arguments.(
+            make ~request_id:(Some req_seq) ()
+          ) with Request_failed _ -> Lwt.return ()
+        in
         Lwt.fail Lwt.Canceled
       )
     in
-    let res_body = The_command.Result.of_yojson res.body |> Result.get_ok in
-    Lwt.return res_body
+    if res.success then
+      Lwt.return (The_command.Result.of_yojson res.body |> Result.get_ok)
+    else
+      let error =
+        match Error_response.Body.of_yojson res.body with
+        | Ok { error } -> error
+        | Error _ -> None
+      in
+      Lwt.fail (Request_failed (res.message, error))
 
 class c_progress rpc request_id title =
   let progress_id = next_seq rpc |> string_of_int in
@@ -150,6 +163,7 @@ let set_progressive_command_handler : type arg res. t -> (module COMMAND with ty
             ~message:(Some (
               match exn with
               | Lwt.Canceled -> Response.Message.Cancelled
+              | Error_with_message error -> Response.Message.Custom error.format
               | _ -> Response.Message.Custom (Printexc.to_string exn)
             ))
             ~body:(Error_response.Body.make ~error:message ())
