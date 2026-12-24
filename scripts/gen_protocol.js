@@ -268,7 +268,9 @@ function emitTypeDecl(emit, def, {generic, isEmitTypeModule} = {}) {
           //   emit(` [@default Type.Request]`);
           // }
         } else if (isOptional) {
-          emit(` [@default None]`);
+          // Only for yojson: [make] then takes [?prop:t] instead of
+          // [?(prop : t option = None)]
+          emit(` [@yojson.default None]`);
         }
         emit(`;`);
         if (propDef0.description) {
