@@ -91,18 +91,21 @@ let%expect_test "exec_command" =
     bar: 2000 |}];
   Lwt.return ()
 
-let%expect_test "cancellation" =
+let%expect_test "cancellation of a command in progress" =
   let client_rpc, server_rpc = create_rpc_pair () in
+  (* Cancelled once handled, not while queued *)
+  let started, start = Lwt.wait () in
   let handle_null_command (_arg : Null_command.Arguments.t) =
-    Format.printf "1\n";
+    Format.printf "server: handling\n";
+    Lwt.wakeup start ();
     Lwt.catch (fun () -> (
       let%lwt () = Lwt_unix.sleep 1.0 in
-      Format.printf "2\n";
+      Format.printf "server: handled\n";
       Lwt.return ()
     )) (fun err -> (
       let () = match err with
-      | Lwt.Canceled -> Format.printf "6\n"
-      | _ -> Format.printf "7\n";
+      | Lwt.Canceled -> Format.printf "server: cancelled\n"
+      | _ -> Format.printf "server: failed\n";
       in
       Lwt.return ()
     ));
@@ -114,32 +117,67 @@ let%expect_test "cancellation" =
   Lwt.async (fun () -> (
     Debug_rpc.start client_rpc
   ));
-  Format.printf "3\n";
+  Format.printf "client: request sent\n";
   let p = Debug_rpc.exec_command client_rpc (module Null_command) () in
   Lwt.async (fun () -> (
+    let%lwt () = started in
     Lwt.cancel p;
     Lwt.return ();
   ));
   let%lwt () =
-    try%lwt
-      let%lwt () = p in
-      Format.printf "4\n";
+    try%lwt Lwt.map ignore p with Lwt.Canceled -> (
+      Format.printf "client: cancelled\n";
       Lwt.return ()
-    with
-      | Lwt.Canceled -> (
-        Format.printf "5\n";
-        Lwt.return ()
-      )
-      | _ -> (
-        Format.printf "6\n";
-        Lwt.return ()
-      )
+    )
   in
   [%expect {|
-    3
-    1
-    2
-    5 |}];
+    client: request sent
+    server: handling
+    server: cancelled
+    client: cancelled |}];
+  Lwt.return ()
+
+let%expect_test "cancellation of a queued request" =
+  let client_rpc, server_rpc = create_rpc_pair () in
+  let lock, release_lock = Lwt.wait () in
+  let handle_foo_command (arg : Foo_command.Arguments.t) =
+    Format.printf "server: handling %s\n" arg.foo;
+    let%lwt () = lock in
+    Format.printf "server: handled %s\n" arg.foo;
+    Lwt.return Foo_command.Result.{bar = arg.foo}
+  in
+  Debug_rpc.set_command_handler server_rpc (module Foo_command) handle_foo_command;
+  Lwt.async (fun () -> (
+    Debug_rpc.start server_rpc
+  ));
+  Lwt.async (fun () -> (
+    Debug_rpc.start client_rpc
+  ));
+  let exec foo = Debug_rpc.exec_command client_rpc (module Foo_command) Foo_command.Arguments.{foo} in
+  (* The first request is pending until lock is released, so the others are queued *)
+  let first = exec "first" in
+  let second = exec "second" in
+  let third = exec "third" in
+  let%lwt () = Lwt.pause () in
+  Lwt.cancel second;
+  let%lwt () =
+    try%lwt Lwt.map ignore second with Lwt.Canceled -> (
+      Format.printf "client: second cancelled\n";
+      Lwt.return ()
+    )
+  in
+  Lwt.wakeup release_lock ();
+  (* Once the third request is answered, the second one should have been skipped *)
+  let%lwt first = first in
+  let%lwt third = third in
+  Format.printf "client: responses %s, %s\n" first.bar third.bar;
+  [%expect {|
+    server: handling first
+    client: second cancelled
+    server: handled first
+    server: handling third
+    server: handled third
+    client: responses first, third |}];
   Lwt.return ()
 
 let%expect_test "send_event" =
