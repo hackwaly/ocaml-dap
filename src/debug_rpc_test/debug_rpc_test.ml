@@ -190,3 +190,26 @@ let%expect_test "restart request preserves its arguments payload" =
    | Error e -> Format.printf "ERROR: %s\n" e);
   [%expect {| {"arguments":{"noDebug":true}} |}];
   Lwt.return ()
+
+let%expect_test "parsing of messages with and without spaces in their JSON" =
+  let (server_in, client_out) = Lwt_unix.pipe () in
+  let server_rpc = Debug_rpc.create ~in_:(server_in |> Lwt_io.of_fd ~mode:Lwt_io.input) ~out:Lwt_io.null () in
+  let handle_foo_command (arg : Foo_command.Arguments.t) =
+    Format.printf "foo: %s\n" arg.foo;
+    Lwt.return Foo_command.Result.{bar = arg.foo}
+  in
+  Debug_rpc.set_command_handler server_rpc (module Foo_command) handle_foo_command;
+  let client_out = client_out |> Lwt_io.of_fd ~mode:Lwt_io.output in
+  let send_raw json =
+    Lwt_io.write client_out (Printf.sprintf "Content-Length: %d\r\n\r\n%s" (String.length json) json)
+  in
+  let%lwt () = send_raw {|{"seq":1,"type":"request","command":"foo","arguments":{"foo":"without spaces"}}|} in
+  let%lwt () = send_raw {|{"seq": 2, "type": "request", "command": "foo", "arguments": {"foo": "with spaces"}}|} in
+  let%lwt () = send_raw {|{"seq":3,"type":"request","command":"foo","arguments":{"foo":"without spaces again"}}|} in
+  let%lwt () = Lwt_io.close client_out in
+  let%lwt () = Debug_rpc.start server_rpc in
+  [%expect {|
+    foo: without spaces
+    foo: with spaces
+    foo: without spaces again |}];
+  Lwt.return ()
