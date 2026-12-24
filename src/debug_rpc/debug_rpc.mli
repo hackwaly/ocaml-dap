@@ -8,6 +8,10 @@ type t
 exception Error_with_message of Message.t
 (** The exception used to represent command execution is failed with [Message.t] *)
 
+exception Request_failed of Response.Message.t option * Message.t option
+(** The exception raised by [exec_command] when the opposite end fails the request,
+    with its optional raw [message], and its optional structured error response [body.error] *)
+
 type progress = <
   start : unit -> unit Lwt.t;
   update : int -> int -> unit Lwt.t;

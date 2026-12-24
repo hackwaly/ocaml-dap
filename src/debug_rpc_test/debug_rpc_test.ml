@@ -175,6 +175,27 @@ let%expect_test "send_event" =
     4 |}];
   Lwt.return ()
 
+let%expect_test "exec_command reports failures with Request_failed" =
+  let client_rpc, server_rpc = create_rpc_pair () in
+  let handle_null_command (_arg : Null_command.Arguments.t) =
+    Lwt.fail (Debug_rpc.Error_with_message (Debug_protocol.Message.make ~id:42 ~format:"Cannot null" ()))
+  in
+  Debug_rpc.set_command_handler server_rpc (module Null_command) handle_null_command;
+  Lwt.async (fun () -> (
+    Debug_rpc.start server_rpc
+  ));
+  Lwt.async (fun () -> (
+    Debug_rpc.start client_rpc
+  ));
+  let%lwt () =
+    try%lwt Debug_rpc.exec_command client_rpc (module Null_command) () with
+    | Debug_rpc.Request_failed (Some (Custom message), Some { id; format; _ }) ->
+      Format.printf "command failed with %S (%d %S)\n" message id format;
+      Lwt.return ()
+  in
+  [%expect {| command failed with "Cannot null" (42 "Cannot null") |}];
+  Lwt.return ()
+
 (* Regression test for the [RestartArguments] schema hack in
    scripts/gen_protocol.js. A `restart` request carries the updated launch /
    attach configuration in its `arguments` field. If the hack fails to enrich
